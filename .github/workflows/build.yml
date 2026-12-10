@@ -1,16 +1,10 @@
 name: Build
 
+# 한국어 패치 포크: PC·모바일용 전체 빌드(리눅스/맥/iOS/안드로이드/윈도우 8개 작업)는
+# 푸시마다 자동으로 돌리지 않고, 필요할 때 Actions 탭에서 수동으로만 실행한다.
+# Switch 한국어판은 switch-ko.yml 워크플로가 만든다.
 on:
-  push:
-    paths-ignore:
-      - '*.md'
-      - '*LICENSE'
-      - 'docs/**'
-  pull_request:
-    paths-ignore:
-      - '*.md'
-      - '*LICENSE'
-      - 'docs/**'
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}

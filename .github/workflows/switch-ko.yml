@@ -1,0 +1,107 @@
+name: Switch 한국어판 NRO
+
+# 공식 릴리스의 dusklight.nro 를 받아 한국어 리소스(번역·한글 폰트)를 입힌 NRO 를 만든다.
+# 자세한 설명: platforms/switch/ko/README.md
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "기반으로 쓸 공식 릴리스 태그 (비워 두면 최신 릴리스)"
+        required: false
+        default: ""
+      publish_release:
+        description: "만든 한국어판을 이 저장소의 릴리스로 게시"
+        type: boolean
+        required: false
+        default: false
+  push:
+    paths:
+      - "res/lang/ko.json"
+      - "platforms/switch/ko/**"
+      - "platforms/switch/release/INSTALLATION-ko-KR.md"
+      - ".github/workflows/switch-ko.yml"
+
+concurrency:
+  group: switch-ko-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UPSTREAM_REPO: HayatoG/dusklight
+
+jobs:
+  repack:
+    name: 한국어판 NRO 만들기
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: 공식 NRO 내려받기
+        id: official
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-}"
+          if [ -z "$TAG" ]; then
+            TAG="$(gh release view --repo "$UPSTREAM_REPO" --json tagName --jq .tagName)"
+          fi
+          echo "공식 릴리스: $UPSTREAM_REPO @ $TAG"
+          gh release download "$TAG" --repo "$UPSTREAM_REPO" --pattern "dusklight.nro" --dir official
+          ls -la official
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: 한국어판으로 다시 묶기
+        run: |
+          set -euo pipefail
+          python3 platforms/switch/ko/repack_nro.py \
+            --nro official/dusklight.nro \
+            --out out/switch/dusklight.nro | tee repack.log
+          cp platforms/switch/release/INSTALLATION-ko-KR.md out/INSTALLATION-ko-KR.md
+
+      - name: 요약
+        env:
+          TAG: ${{ steps.official.outputs.tag }}
+        run: |
+          {
+            echo "## Dusklight Switch 한국어판"
+            echo ""
+            echo "- 기반 공식 릴리스: \`$UPSTREAM_REPO\` @ \`$TAG\`"
+            echo "- 공식 NRO sha256: \`$(sha256sum official/dusklight.nro | cut -d' ' -f1)\`"
+            echo "- 한국어판 NRO sha256: \`$(sha256sum out/switch/dusklight.nro | cut -d' ' -f1)\`"
+            echo "- 크기: $(stat -c %s out/switch/dusklight.nro) bytes"
+            echo ""
+            echo '```'
+            cat repack.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 결과 올리기
+        uses: actions/upload-artifact@v7
+        with:
+          name: Dusklight-Switch-ko-${{ steps.official.outputs.tag }}
+          path: out/
+          if-no-files-found: error
+
+      - name: 릴리스로 게시
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.official.outputs.tag }}
+        run: |
+          set -euo pipefail
+          KO_TAG="ko-$TAG"
+          ZIP="Dusklight-Switch-ko-$TAG.zip"
+          (cd out && zip -r -q "../$ZIP" .)
+          NOTES="공식 릴리스 \`$TAG\` 의 실행 코드에 한국어 번역과 한글 폰트를 입힌 빌드입니다. 설치 방법은 동봉된 INSTALLATION-ko-KR.md 를 참고하세요."
+          if gh release view "$KO_TAG" >/dev/null 2>&1; then
+            gh release upload "$KO_TAG" "$ZIP" --clobber
+          else
+            gh release create "$KO_TAG" "$ZIP" --target "$GITHUB_SHA" \
+              --title "Dusklight Switch 한국어판 ($TAG)" --notes "$NOTES"
+          fi
