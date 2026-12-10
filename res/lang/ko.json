@@ -326,7 +326,7 @@
     "settings.interface.skip_tv_settings.help":  "세이브를 불러올 때 나오는 TV 화면 조정 화면을 건너뜁니다.",
     "settings.interface.recording_mode.key":  "녹화 모드",
     "settings.interface.recording_mode.help":  "게임 HUD와 모든 배경 음악을 끕니다.<br/><br/>영상을 녹화할 때 유용합니다.",
-    "prelaunch.version":  "버전",
+    "prelaunch.version":  "버전\u00a0",
     "prelaunch.filter.disc":  "게임 디스크 이미지",
     "prelaunch.filter.all":  "모든 파일",
     "prelaunch.error.unknown":  "선택한 디스크 이미지를 검증할 수 없습니다.",

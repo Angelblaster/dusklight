@@ -16,6 +16,7 @@ Switch 판을 소스에서 빌드하려면 Dawn 포크(`HayatoG/dawn-switch`, �
 | 번역 | `res/lang/ko.json`을 romfs의 `res/lang/pt.json` 자리에 넣습니다. 실행 파일이 아는 언어 코드가 `en`/`pt`/`es`뿐이라 포르투갈어 자리를 빌립니다. 번역에 없는 키는 자동으로 영어가 나옵니다. |
 | 한글 폰트 | 실행 파일은 `FiraSans-Regular.ttf`를 폴백 폰트로 등록합니다. 여기에 한글 글리프를 넣어 두면 모든 글꼴에서 한글이 나옵니다. 굵은 글씨용으로 `FiraSans-Bold.ttf`, `FiraSansCondensed-Bold.ttf`에도 굵은 한글을 넣었습니다. 라틴 글자·줄 간격은 원본과 같습니다. |
 | 언어 이름 | 설정 화면의 `Portugues` 표기를 `한국어`로 바꿉니다(같은 자리에 딱 맞게 들어가는 문자열 하나만 교체). 조건이 맞지 않으면 건너뛰고, 그 경우 이름만 `Portugues`로 보일 뿐 동작은 같습니다. |
+| 켬/끔 | 토글 값 `On` / `Off`는 번역 표가 아니라 실행 파일에 들어 있어서, 같은 방식으로 `켬` / `끔`으로 바꿉니다. 두 문자열이 토글 버튼 한 곳에서만 쓰이고 길이를 실행 중에 재는 코드일 때만 바꾸며, 아니면 건너뜁니다(영어로 남음). 코드 영역은 건드리지 않고 문자열 데이터만 바뀝니다. |
 | 기본 언어 | romfs의 `seed/config.json`에 `backend.uiLanguage = 1`을 넣어, **새로 설치하면 처음부터 한국어**로 나옵니다. 이미 쓰던 설정 파일은 건드리지 않습니다. |
 | 버전 표시 | hbmenu에 보이는 버전 뒤에 `-ko`를 붙입니다. |
 
@@ -63,7 +64,10 @@ python3 platforms/switch/ko/repack_nro.py --nro official/dusklight.nro --out out
   (`English / 한국어 / Espanol`).
 - 에디터, 워프 메뉴, 업적 이름처럼 원본 소스에 영어로 박혀 있는 화면은 영어 그대로입니다
   (공식 포르투갈어·스페인어도 같습니다).
-- 실행 코드는 공식 릴리스와 같으므로 성능과 호환성은 공식 빌드와 동일합니다.
+- 실행 코드는 공식 릴리스와 같으므로 성능과 호환성은 공식 빌드와 동일합니다. 실행 파일에서 바뀌는
+  것은 표시용 문자열 세 개(`Portugues`, `On`, `Off`)의 15바이트뿐입니다.
+- `res/lang/ko.json`의 `prelaunch.version` 끝에 있는 ` `은 "버전"과 버전 번호 사이를 띄우기
+  위한 줄 바꿈 없는 공백입니다(일반 공백은 화면에서 사라집니다). 지우지 마세요.
 
 ## 폰트 라이선스
 - Fira Sans — © The Mozilla Foundation and Telefonica S.A., SIL Open Font License 1.1

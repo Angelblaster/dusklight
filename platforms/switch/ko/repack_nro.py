@@ -15,8 +15,11 @@ Switch 판은 Dawn 포크(HayatoG/dawn-switch, 비공개)와 자체 NVK 드라�
    - res/lang/<slot>.json  <- res/lang/ko.json   (기본 slot = pt : "Portugues" 자리)
    - res/FiraSans-*.ttf    <- 한글이 들어간 폰트 (platforms/switch/ko/romfs/res/)
    - seed/config.json      <- backend.uiLanguage 기본값을 한국어 자리로 (새로 설치할 때만 적용)
-3. 설정 화면의 언어 이름("Portugues")을 "한국어"로 바꾼다. 문자열 길이가 정확히 들어맞는
-   경우에만 바꾸고, 조건이 맞지 않으면 건너뛴다(이름만 그대로일 뿐 동작은 같다).
+3. 번역 표에 없고 실행 파일에 들어 있는 문자열 두 종류를 제자리에서 바꾼다.
+   - 설정 화면의 언어 이름 "Portugues" -> "한국어"
+   - 켬/끔 토글 값 "On" / "Off" -> "켬" / "끔"
+   문자열이 실행 파일에서 딱 한 곳에서만 쓰이고 자리에 들어맞는 경우에만 바꾸며, 조건이
+   하나라도 맞지 않으면 건너뛴다(그 표기만 영어로 남을 뿐 동작은 같다).
 4. hbmenu 에 보이는 버전 뒤에 "-ko" 를 붙인다.
 5. romfs 를 다시 만들어 NRO 로 조립하고, 결과를 다시 읽어 검증한다.
 
@@ -29,6 +32,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import struct
 import sys
 
@@ -62,6 +66,7 @@ class Nro:
         if self.size > len(data):
             die("NRO 헤더의 크기가 파일보다 큽니다")
         self.body = bytearray(data[:self.size])
+        self.text_off, self.text_size = struct.unpack_from("<2I", data, 0x20)
         self.ro_off, self.ro_size = struct.unpack_from("<2I", data, 0x28)
         self.icon = self.nacp = self.romfs = b""
         if data[self.size:self.size + 4] != b"ASET":
@@ -239,37 +244,129 @@ def romfs_build(files):
 
 # ------------------------------------------------------------------- 한국어 패치
 
-def patch_label(nro, old, new):
-    """.rodata 의 언어 이름 문자열 `old` 를 `new` 로 바꾼다. 안전 조건이 안 맞으면 False."""
-    old_b, new_b = old.encode("ascii"), new.encode("utf-8")
-    needle = b"\0" + old_b + b"\0"
+def _find_literal(nro, text):
+    """.rodata 에서 문자열 리터럴 `text` 를 찾는다 -> (주소, 자리 크기). 못 찾으면 (None, 이유)."""
+    raw = text.encode("ascii")
+    needle = b"\0" + raw + b"\0"
     ro = bytes(nro.body[nro.ro_off: nro.ro_off + nro.ro_size])
     first = ro.find(needle)
     if first < 0 or ro.find(needle, first + 1) >= 0:
-        return False, "문자열 '%s' 을(를) 실행 파일에서 유일하게 찾지 못했습니다" % old
+        return None, "문자열 '%s' 을(를) 실행 파일에서 유일하게 찾지 못했습니다" % text
     start = nro.ro_off + first + 1
     if start % 8 != 0:
-        return False, "문자열 '%s' 의 위치가 8바이트 정렬이 아닙니다" % old
-    room = align(len(old_b) + 1, 8)
-    field = bytes(nro.body[start:start + room])
-    if field != old_b + b"\0" * (room - len(old_b)):
-        return False, "문자열 '%s' 뒤 여백이 예상과 다릅니다" % old
+        return None, "문자열 '%s' 의 위치가 8바이트 정렬이 아닙니다" % text
+    room = align(len(raw) + 1, 8)
+    if bytes(nro.body[start:start + room]) != raw + b"\0" * (room - len(raw)):
+        return None, "문자열 '%s' 뒤 여백이 예상과 다릅니다" % text
+    return start, room
+
+
+def _pointer_refs(nro, addr):
+    """addr 값을 그대로 담고 있는 8바이트 포인터(재배치 대상)의 개수."""
+    count = 0
+    ptr = struct.pack("<Q", addr)
+    pos = nro.body.find(ptr)
+    while pos >= 0:
+        count += pos % 8 == 0
+        pos = nro.body.find(ptr, pos + 1)
+    return count
+
+
+def _code_refs(nro, addr):
+    """코드에서 addr 를 만드는 ADRP + ADD 명령 쌍 -> [(adrp 위치, add 위치, add 대상 레지스터)]."""
+    text = bytes(nro.body[nro.text_off: nro.text_off + nro.text_size])
+    lo12, page = addr & 0xFFF, addr & ~0xFFF
+    # ADD Xd, Xn, #lo12 (64비트, 시프트 없음)의 상위 3바이트 모양으로 후보를 추린다.
+    byte1 = b"".join(re.escape(bytes([((lo12 & 0x3F) << 2) | x])) for x in range(4))
+    byte2 = re.escape(bytes([(lo12 >> 6) & 0x3F]))
+    candidates = re.compile(b"(?=.[" + byte1 + b"]" + byte2 + b"\x91)", re.S)
+    refs = []
+    for m in candidates.finditer(text):
+        pos = m.start()
+        if pos % 4:
+            continue
+        add = struct.unpack_from("<I", text, pos)[0]
+        base = (add >> 5) & 31
+        # 그 레지스터를 정하는 가장 가까운 ADRP 를 거슬러 올라가 찾는다.
+        for back in range(1, 1025):
+            prev = pos - 4 * back
+            if prev < 0:
+                break
+            word = struct.unpack_from("<I", text, prev)[0]
+            if (word & 0x9F00001F) == (0x90000000 | base):
+                imm = (((word >> 5) & 0x7FFFF) << 2) | ((word >> 29) & 3)
+                if imm & (1 << 20):
+                    imm -= 1 << 21
+                pc = nro.text_off + prev
+                if (pc & ~0xFFF) + (imm << 12) == page:
+                    refs.append((pc, nro.text_off + pos, add & 31))
+                break
+    return refs
+
+
+def patch_label(nro, old, new):
+    """언어 이름 문자열 `old` 를 `new` 로 바꾼다. 안전 조건이 안 맞으면 (False, 이유)."""
+    new_b = new.encode("utf-8")
+    start, room = _find_literal(nro, old)
+    if start is None:
+        return False, room
     if len(new_b) + 1 > room:
         return False, "'%s' 은(는) %d바이트라 자리에(%d바이트) 들어가지 않습니다" % (new, len(new_b), room - 1)
     # 이 문자열 안쪽(시작점이 아닌 곳)을 가리키는 포인터가 있으면 건드리지 않는다.
     for inner in range(start + 8, start + room, 8):
-        if nro.body.find(struct.pack("<Q", inner)) >= 0:
+        if _pointer_refs(nro, inner):
             return False, "문자열 '%s' 의 중간을 참조하는 포인터가 있습니다" % old
-    refs = 0
-    ptr = struct.pack("<Q", start)
-    pos = nro.body.find(ptr)
-    while pos >= 0:
-        refs += pos % 8 == 0
-        pos = nro.body.find(ptr, pos + 1)
-    if refs != 1:
-        return False, "문자열 '%s' 을(를) 가리키는 포인터가 %d개입니다(1개여야 함)" % (old, refs)
+    # 언어 이름 표(kUiLanguageNames)의 포인터 하나만 이 문자열을 가리켜야 한다.
+    pointers, code = _pointer_refs(nro, start), len(_code_refs(nro, start))
+    if pointers != 1 or code != 0:
+        return False, "문자열 '%s' 의 참조가 예상과 다릅니다 (포인터 %d개, 코드 %d곳)" % (old, pointers, code)
     nro.body[start:start + room] = new_b + b"\0" * (room - len(new_b))
     return True, "0x%X: '%s' -> '%s'" % (start, old, new)
+
+
+def patch_toggle_values(nro, on_new, off_new):
+    """켬/끔 토글 값 "On" / "Off" 를 바꾼다 (src/dusk/ui/bool_button.cpp 의 format_value).
+
+    원본 코드는 `return mGetValue() ? "On" : "Off";` 이고, 컴파일 결과가 "두 문자열 중 하나를
+    골라(csel) 실행 중에 길이를 재서(strlen) 복사"하는 모양일 때만 문자열을 제자리에서 바꾼다.
+    길이가 코드에 상수로 박혀 있으면 글자가 잘릴 수 있으므로 건드리지 않는다.
+    """
+    new = {"On": on_new.encode("utf-8"), "Off": off_new.encode("utf-8")}
+    found = {}
+    for old in ("On", "Off"):
+        start, room = _find_literal(nro, old)
+        if start is None:
+            return False, room
+        # 15바이트: std::string 이 따로 메모리를 잡지 않고 담는 한계(원본 코드도 이 버퍼에 바로 복사)
+        if len(new[old]) + 1 > room or len(new[old]) > 15:
+            return False, "'%s' 은(는) 자리에 들어가지 않습니다" % new[old].decode("utf-8")
+        code, pointers = _code_refs(nro, start), _pointer_refs(nro, start)
+        if len(code) != 1 or pointers != 0:
+            return False, "문자열 '%s' 이(가) 한 곳에서만 쓰이지 않습니다 (코드 %d곳, 포인터 %d개)" % (
+                old, len(code), pointers)
+        found[old] = (start, room, code[0])
+    (_, on_add, on_reg), (_, off_add, off_reg) = found["On"][2], found["Off"][2]
+    if abs(on_add - off_add) > 64:
+        return False, "'On' 과 'Off' 가 같은 코드에서 쓰이지 않습니다"
+    # 뒤따르는 명령: csel 고른값 <- On/Off ; mov x0, 고른값 ; bl strlen ; mov x2, x0
+    words = struct.unpack_from("<10I", nro.body, max(on_add, off_add) + 4)
+    shape_ok = False
+    for i in range(len(words) - 3):
+        if (words[i] & 0x7FE00C00) != 0x1A800000:  # csel
+            continue
+        picked = words[i] & 31
+        sources = {(words[i] >> 5) & 31, (words[i] >> 16) & 31}
+        shape_ok = (sources == {on_reg, off_reg}
+                    and (words[i + 1] & 0xFFE0FFFF) == 0xAA0003E0 and (words[i + 1] >> 16) & 31 == picked
+                    and (words[i + 2] & 0xFC000000) == 0x94000000
+                    and words[i + 3] == 0xAA0003E2)
+        break
+    if not shape_ok:
+        return False, "'On'/'Off' 를 고르는 코드의 모양이 예상과 다릅니다"
+    for old in ("On", "Off"):
+        start, room, _ = found[old]
+        nro.body[start:start + room] = new[old] + b"\0" * (room - len(new[old]))
+    return True, "0x%X: 'On' -> '%s', 0x%X: 'Off' -> '%s'" % (found["On"][0], on_new, found["Off"][0], off_new)
 
 
 def patch_nacp_version(nro, suffix):
@@ -312,6 +409,9 @@ def main():
     ap.add_argument("--slot", choices=sorted(SLOTS), default="pt", help="한국어를 넣을 언어 자리 (기본: pt)")
     ap.add_argument("--label", default="한국어", help="설정 화면에 보일 언어 이름")
     ap.add_argument("--no-label-patch", action="store_true", help="언어 이름을 바꾸지 않는다")
+    ap.add_argument("--toggle-on", default="켬", help="토글 값 'On' 자리에 보일 글자")
+    ap.add_argument("--toggle-off", default="끔", help="토글 값 'Off' 자리에 보일 글자")
+    ap.add_argument("--no-toggle-patch", action="store_true", help="토글 값 On/Off 를 바꾸지 않는다")
     ap.add_argument("--no-seed-default", action="store_true", help="새 설치 기본 언어를 바꾸지 않는다")
     ap.add_argument("--version-suffix", default="-ko", help="NACP 버전 뒤에 붙일 표시 (빈 문자열이면 생략)")
     ap.add_argument("--skip-roundtrip-check", action="store_true",
@@ -378,6 +478,11 @@ def main():
         if not ok:
             print("      (설정 화면에 '%s' 로 보이지만 선택하면 한국어가 나옵니다)" % slot_label)
 
+    # 6) 켬/끔 토글 값
+    if not args.no_toggle_patch:
+        ok, msg = patch_toggle_values(nro, args.toggle_on, args.toggle_off)
+        print(("토글 값    : " if ok else "경고: On/Off 를 바꾸지 않았습니다(영어로 표시됨) — ") + msg)
+
     version = patch_nacp_version(nro, args.version_suffix)
     if version:
         print("NACP 버전  : %s" % version)
@@ -385,7 +490,7 @@ def main():
     nro.romfs = romfs_build(files)
     out = nro.build()
 
-    # 6) 결과 검증: 다시 읽어서 내용이 같은지 본다.
+    # 7) 결과 검증: 다시 읽어서 내용이 같은지 본다.
     check = Nro(out)
     if romfs_extract(check.romfs) != files or check.icon != nro.icon or check.nacp != nro.nacp:
         die("만든 NRO 를 다시 읽었을 때 내용이 일치하지 않습니다")
